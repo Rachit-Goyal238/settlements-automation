@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Local database, uploads, exports, extracted text (sensitive/runtime data)
+data/
+test_samples/
+test_save_dir/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# Env / OS / Editor
+.env
+.env.*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

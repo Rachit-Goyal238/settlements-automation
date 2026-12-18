@@ -16,7 +16,7 @@ def init_db():
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     EXTRACTED_TEXT_DIR.mkdir(parents=True, exist_ok=True)
 
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
     cursor = conn.cursor()
 
     cursor.execute("PRAGMA journal_mode = WAL;")
@@ -292,7 +292,7 @@ def init_db():
     conn.close()
 
 def get_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
     return conn
 

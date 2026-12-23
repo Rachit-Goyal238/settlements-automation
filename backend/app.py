@@ -5,6 +5,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.resolve()))
 
 from flask import Flask, request, jsonify, send_file
+import io
+import json
 import uuid
 import os
 import re
@@ -27,6 +29,11 @@ from database import (
 )
 from extractor import DocumentExtractor
 from reconciler import SettlementReconciler
+from image_to_pdf import (
+    ALLOWED_IMAGE_EXTS,
+    analyze_and_group_images,
+    export_groups_payload,
+)
 
 app = Flask(__name__)
 
@@ -436,6 +443,91 @@ def export_reconciliation_endpoint(batch_id):
         print("Export error:", e)
         traceback.print_exc()
         return jsonify({"error": f"Failed to export workbook: {str(e)}"}), 500
+
+# --- Image to PDF Grouping & Conversion Endpoints ---
+
+IMG2PDF_DIR = DATA_DIR / "img2pdf_sessions"
+
+@app.route("/api/img2pdf/analyze", methods=["POST"])
+def img2pdf_analyze_endpoint():
+    """Accepts multiple uploaded images, groups them into logical PDFs with serial ordering."""
+    files = request.files.getlist("files")
+    if not files:
+        return jsonify({"error": "No image files uploaded."}), 400
+
+    run_ocr = request.form.get("run_ocr", "true").lower() != "false"
+    session_id = uuid.uuid4().hex[:12]
+    session_dir = IMG2PDF_DIR / session_id
+    uploads_dir = session_dir / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+
+    saved_files = []
+    for f in files:
+        if not f or not f.filename:
+            continue
+        orig_name = Path(f.filename).name
+        ext = Path(orig_name).suffix.lower()
+        if ext not in ALLOWED_IMAGE_EXTS:
+            continue
+        image_id = uuid.uuid4().hex[:10]
+        safe_fname = sanitize_filename_part(orig_name)
+        dest_path = uploads_dir / f"{image_id}_{safe_fname}"
+        f.save(dest_path)
+        saved_files.append({
+            "image_id": image_id,
+            "file_name": orig_name,
+            "path": str(dest_path),
+            "file_size": dest_path.stat().st_size,
+        })
+
+    if not saved_files:
+        shutil.rmtree(session_dir, ignore_errors=True)
+        return jsonify({"error": "No valid image files found (.png, .jpg, .jpeg, .bmp, .tiff, .webp)."}), 400
+
+    try:
+        result = analyze_and_group_images(session_dir, saved_files, run_ocr=run_ocr)
+        return jsonify(result)
+    except Exception as e:
+        print("Image-to-PDF analyze error:", e)
+        traceback.print_exc()
+        return jsonify({"error": f"Failed to analyze images: {str(e)}"}), 500
+
+@app.route("/api/img2pdf/<session_id>/image/<image_id>", methods=["GET"])
+def img2pdf_preview_image_endpoint(session_id, image_id):
+    safe_sid = re.sub(r"[^a-zA-Z0-9]", "", session_id)
+    safe_iid = re.sub(r"[^a-zA-Z0-9]", "", image_id)
+    manifest_path = IMG2PDF_DIR / safe_sid / "manifest.json"
+    if not manifest_path.exists():
+        return jsonify({"error": "Session not found"}), 404
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    meta = manifest.get("files", {}).get(safe_iid)
+    if not meta or not Path(meta["path"]).exists():
+        return jsonify({"error": "Image not found"}), 404
+    return send_file(meta["path"])
+
+@app.route("/api/img2pdf/<session_id>/export", methods=["POST"])
+def img2pdf_export_endpoint(session_id):
+    safe_sid = re.sub(r"[^a-zA-Z0-9]", "", session_id)
+    session_dir = IMG2PDF_DIR / safe_sid
+    if not session_dir.exists():
+        return jsonify({"error": "Session expired or not found. Please re-upload images."}), 404
+
+    payload = request.json or {}
+    groups = payload.get("groups", [])
+    mode = payload.get("mode", "zip")
+
+    try:
+        data_bytes, download_name, mimetype = export_groups_payload(session_dir, groups, mode=mode)
+        return send_file(
+            io.BytesIO(data_bytes),
+            as_attachment=True,
+            download_name=download_name,
+            mimetype=mimetype,
+        )
+    except Exception as e:
+        print("Image-to-PDF export error:", e)
+        traceback.print_exc()
+        return jsonify({"error": f"Failed to export PDF: {str(e)}"}), 500
 
 # Serve compiled frontend from dist/ if available
 DIST_DIR = BASE_DIR / "dist"

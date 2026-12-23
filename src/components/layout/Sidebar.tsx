@@ -3,6 +3,7 @@ import {
   Layers, 
   History, 
   FileSpreadsheet, 
+  FileImage,
   Settings, 
   Shield, 
   Database,
@@ -11,7 +12,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
-export type NavItem = 'workbench' | 'history' | 'templates' | 'settings';
+export type NavItem = 'workbench' | 'img2pdf' | 'history' | 'templates' | 'settings';
 
 interface SidebarProps {
   currentTab: NavItem;
@@ -27,6 +28,11 @@ export function Sidebar({ currentTab, onSelectTab, batchCount, totalRecords }: S
       label: 'Reconciliation Workbench',
       icon: Layers,
       count: totalRecords > 0 ? totalRecords : undefined,
+    },
+    {
+      id: 'img2pdf' as NavItem,
+      label: 'Image to PDF',
+      icon: FileImage,
     },
     {
       id: 'history' as NavItem,

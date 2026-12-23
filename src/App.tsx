@@ -7,6 +7,7 @@ import { ValidationTable } from '@/components/ValidationTable';
 import { RawTextViewerModal } from '@/components/RawTextViewerModal';
 import { BatchHistoryView } from '@/components/BatchHistoryView';
 import { TemplateRulesView } from '@/components/TemplateRulesView';
+import { ImageToPdfView } from '@/components/ImageToPdfView';
 import { TargetFileValidatorCard } from '@/components/TargetFileValidatorCard';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -459,6 +460,13 @@ export function App() {
             </div>
           )}
 
+          {/* TAB: IMAGE TO PDF */}
+          {currentTab === 'img2pdf' && (
+            <div className="max-w-5xl mx-auto">
+              <ImageToPdfView />
+            </div>
+          )}
+
           {/* TAB 2: BATCH HISTORY */}
           {currentTab === 'history' && (
             <div className="max-w-5xl mx-auto">
@@ -503,7 +511,7 @@ export function App() {
                         OCR Engine
                       </span>
                       <p className="text-emerald-600 dark:text-emerald-400 font-semibold font-sans">
-                        Windows Native OCR (Hardware-Accelerated)
+                        Tesseract OCR (Cross-Platform)
                       </p>
                     </div>
                     <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40">

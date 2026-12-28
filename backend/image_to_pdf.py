@@ -131,28 +131,47 @@ def _extract_ocr_page_info(text: str) -> tuple[int | None, int | None, str]:
     return None, None, ""
 
 
+NAME_STOPWORDS = {
+    "yes", "bank", "limited", "ltd", "govt", "government", "india", "income",
+    "tax", "department", "permanent", "account", "number", "card", "date",
+    "birth", "father", "fathers", "mother", "name", "address", "signature",
+    "authorized", "authorised", "signatory", "indian", "non", "judicial",
+    "stamp", "paper", "certificate", "first", "party", "second", "detail",
+    "details", "seller", "buyer", "dear", "sir", "madam", "agreement",
+    "release", "letter", "part", "payment", "model", "total", "amount",
+    "state", "district", "village", "city", "phone", "mobile", "haryana",
+    "maharashtra", "telangana", "karnataka", "gujarat", "delhi", "mumbai",
+    "rupees", "hundred", "five", "thousand", "only", "this", "that", "with",
+    "from", "your", "have", "been", "towards", "overdue", "loan", "above",
+    "notarial", "affidavit", "witness", "annexure", "copy", "scan", "camera",
+    "scanner", "short", "time", "try", "generative", "summary", "for",
+}
+
+
 def _extract_reference_id(text: str, filename: str = "") -> str:
     """
     Extracts strong document identifier (LAN / Loan No, Agreement/AGR No,
     Repokit/Replicate No, Settlement ID, Receipt No, Regdnum, Chassis No)
-    from BOTH filename and OCR text, normalizing OCR lookalikes (O->0, I/l->1).
+    from BOTH filename and OCR text, normalizing OCR lookalikes (O->0, I/l->1)
+    and never swallowing trailing words like 'DATED'.
     """
     sources = [filename or "", text or ""]
+    exact_bank_pat = r"(?:ALN|FMA|UCL|UCV|CVL|PLN|INE|YBL|LAN|LN)[0-9OIQl]{8,14}"
     labeled_patterns = [
-        r"(?:lan\s*(?:no\.?|number)?|loan\s*(?:no\.?|number|id)|account\s*(?:no\.?|number))\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{5,22})",
-        r"(?:agr(?:eement)?(?:\s*mnt)?\s*(?:no\.?|number)?)\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{5,22})",
-        r"(?:repo\s*kit\s*(?:no\.?|number)?|replicate\s*(?:no\.?|number)?)\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{5,22})",
-        r"(?:settlement\s*id|caps\s*id)\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{4,20})",
-        r"(?:receipt\s*(?:no\.?|number))\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{4,20})",
+        rf"(?:lan\s*(?:no\.?|number)?|loan\s*(?:no\.?|number|id)|account\s*(?:no\.?|number)|agr(?:eement)?(?:\s*mnt)?\s*(?:no\.?|number)?)\s*[:\-#]?\s*({exact_bank_pat})",
+        r"(?:lan\s*(?:no\.?|number)?|loan\s*(?:no\.?|number|id)|account\s*(?:no\.?|number))\s*[:\-#]?\s*([A-Z0-9]{6,18})(?=\b|dated|for|reg)",
+        r"(?:agr(?:eement)?(?:\s*mnt)?\s*(?:no\.?|number)?)\s*[:\-#]?\s*([A-Z0-9]{6,18})(?=\b|dated|for|reg)",
+        r"(?:repo\s*kit\s*(?:no\.?|number)?|replicate\s*(?:no\.?|number)?)\s*[:\-#]?\s*([A-Z0-9]{6,18})",
+        r"(?:settlement\s*id|caps\s*id)\s*[:\-#]?\s*([A-Z0-9]{5,18})",
+        r"(?:receipt\s*(?:no\.?|number))\s*[:\-#]?\s*([A-Z0-9]{5,18})",
         r"(?:reg(?:d\.?|istration)?\s*(?:no\.?|num(?:ber)?))\s*[:\-#]?\s*([A-Z]{2}\d{2}[A-Z]{1,3}\d{3,4})",
         r"(?:chassis\s*(?:no\.?|number)?)\s*[:\-#]?\s*([A-Z0-9]{10,20})",
-        r"(?:ref(?:erence)?\s*(?:no\.?|number|id))\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{5,22})",
+        r"(?:ref(?:erence)?\s*(?:no\.?|number|id))\s*[:\-#]?\s*([A-Z0-9]{6,18})",
     ]
     code_patterns = [
-        # All known YesBank loan / repokit / settlement prefixes (incl. OCR lookalikes O/I)
-        r"\b((?:ALN|FMA|UCL|UCV|CVL|PLN|INE|YBL|LAN|LN|SET|REC|RCPT)[A-Z0-9]{6,18})\b",
-        # General bank loan ID shape: 2-4 uppercase letters followed by 8-14 digits (with OCR O/I tolerance)
-        r"\b([A-Z]{2,4}[0-9OIQl]{8,14})\b",
+        rf"\b({exact_bank_pat})(?:dated|for|reg)?\b",
+        r"\b((?:SET|REC|RCPT)[0-9OIQl]{4,14})\b",
+        r"\b([A-Z]{2}\d{2}[A-Z]{1,2}\d{4})\b",  # Vehicle Reg No e.g. HR26FM5644
     ]
 
     for src in sources:
@@ -161,15 +180,61 @@ def _extract_reference_id(text: str, filename: str = "") -> str:
         for pat in labeled_patterns:
             m = re.search(pat, src, re.IGNORECASE)
             if m:
-                norm = _normalize_id_token(m.group(1))
+                raw = re.sub(r"(?:DATED|FOR|REG|MODEL)$", "", m.group(1).strip().upper())
+                norm = _normalize_id_token(raw)
                 if len(norm) >= 6 and sum(ch.isdigit() for ch in norm) >= 4:
                     return norm
         for pat in code_patterns:
             for m in re.finditer(pat, src, re.IGNORECASE):
-                norm = _normalize_id_token(m.group(1))
+                raw = re.sub(r"(?:DATED|FOR|REG|MODEL)$", "", m.group(1).strip().upper())
+                norm = _normalize_id_token(raw)
                 if len(norm) >= 8 and sum(ch.isdigit() for ch in norm) >= 6:
                     return norm
     return ""
+
+
+def _extract_vehicle_reg_no(text: str) -> str:
+    if not text:
+        return ""
+    m = re.search(r"\b([A-Z]{2}\d{2}[A-Z]{1,2}\d{4})\b", text.upper())
+    return m.group(1) if m else ""
+
+
+def _clean_person_phrase(raw: str) -> str:
+    words = re.findall(r"[A-Za-z]{2,}", raw or "")
+    kept = [w.lower() for w in words if w.lower() not in NAME_STOPWORDS]
+    if 2 <= len(kept) <= 4:
+        return " ".join(kept)
+    return ""
+
+
+def _extract_customer_names(text: str, fname_base: str = "") -> list[str]:
+    """
+    Extracts candidate 2-4 word customer names from OCR text labels (Name:, First Party:,
+    PAN Card Name, Borrower:) and cleaned filename base.
+    """
+    names = []
+    if fname_base:
+        cp = _clean_person_phrase(fname_base)
+        if cp:
+            names.append(cp)
+
+    if text:
+        label_pats = [
+            r"(?:first\s*party(?:\s*detail)?|customer\s*name|borrower\s*name|account\s*holder|name)\s*[:\-]?\s*([A-Za-z][A-Za-z\s]{4,38})",
+            r"(?:permanent\s*account\s*number\s*card|income\s*tax\s*department)[^\n]{0,60}?([A-Z]{2,}(?:\s+[A-Z]{2,}){1,3})",
+        ]
+        for pat in label_pats:
+            for m in re.finditer(pat, text, re.IGNORECASE):
+                cand = _clean_person_phrase(m.group(1))
+                if cand and cand not in names:
+                    names.append(cand)
+        # Also catch standalone Title/UPPER person names before "oo" / "S/O" / "W/O" / "D/O" / "Father"
+        for m in re.finditer(r"\b([A-Za-z]{3,}\s+[A-Za-z]{3,}(?:\s+[A-Za-z]{3,})?)\s+(?:s/o|d/o|w/o|oo|father)", text, re.IGNORECASE):
+            cand = _clean_person_phrase(m.group(1))
+            if cand and cand not in names:
+                names.append(cand)
+    return names
 
 
 def _natural_sort_key(s: str):
@@ -200,6 +265,8 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
         ocr_page, ocr_total, page_label = _extract_ocr_page_info(ocr_text)
         fname_base, fname_page = _extract_filename_base_and_page(f["file_name"])
         detected_ref = _extract_reference_id(ocr_text, f["file_name"])
+        detected_reg = _extract_vehicle_reg_no(ocr_text)
+        candidate_names = _extract_customer_names(ocr_text, fname_base)
 
         page_no = ocr_page if ocr_page is not None else fname_page
         if not page_label and fname_page is not None:
@@ -213,17 +280,22 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
             "height": height,
             "preview_url": f"/api/img2pdf/{session_id}/image/{f['image_id']}",
             "detected_ref": detected_ref,
+            "detected_reg": detected_reg,
+            "candidate_names": candidate_names,
             "fname_base": fname_base,
             "page_no": page_no,
             "detected_total_pages": ocr_total,
             "detected_page_label": page_label,
             "ocr_preview": (ocr_text or "")[:180].replace("\n", " ").strip(),
+            "_ocr_lower": (ocr_text or "").lower(),
         })
 
-    # Grouping strategy:
+    # Grouping strategy (Union-Find style multi-pass linker):
     # 1. Strong Reference ID (Loan / LAN / AGR / Repokit / Settlement / Receipt No) with fuzzy 1-char OCR merge
-    # 2. Shared cleaned filename / customer name tokens (e.g. 'suresh purohit agr3' + 'Suresh purohit witn 2' -> 'suresh purohit')
-    # 3. Otherwise, standalone group per image
+    # 2. Shared Vehicle Registration No. (e.g. HR26FM5644)
+    # 3. Shared cleaned filename / customer name tokens (e.g. 'suresh purohit agr3' + 'Suresh purohit witn 2')
+    # 4. OCR Customer Name cross-link: if an unmatched page (Stamp Paper, PAN Card, Affidavit) contains
+    #    a 2+ word customer name belonging to another image/group in the batch, merge them!
     canonical_refs = []
     for it in items:
         ref = it["detected_ref"]
@@ -239,48 +311,127 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
         else:
             canonical_refs.append(ref)
 
+    # Build map of customer name phrase -> anchor ref (for pages with Loan ID + Customer Name)
+    name_to_group = {}
+    name_counts = {}
+    for it in items:
+        for nm in it["candidate_names"]:
+            if len(nm.split()) >= 2:
+                name_counts[nm] = name_counts.get(nm, 0) + 1
+                if it["detected_ref"]:
+                    name_to_group[nm] = (f"ref::{it['detected_ref']}", it["detected_ref"], f"Matched Ref + Name: {it['detected_ref']} ({nm.title()})")
+                elif nm not in name_to_group:
+                    name_to_group[nm] = (f"name::{nm}", nm.title(), f"Matched OCR Name: {nm.title()}")
+
+    # Also match unmatched images whose raw OCR text contains a known 2+ word name from the batch
+    def _ocr_contains_name(ocr_l: str, name_phrase: str) -> bool:
+        if not ocr_l or not name_phrase:
+            return False
+        if name_phrase in ocr_l:
+            return True
+        words = name_phrase.split()
+        if len(words) >= 2 and all(len(w) >= 3 and w in ocr_l for w in words):
+            return True
+        return False
+
+    # Pre-scan raw OCR occurrences so even a name appearing in 1 anchored doc + 1 stamp paper links!
+    all_known_names = sorted(name_to_group.keys(), key=len, reverse=True)
+    for it in items:
+        if it["detected_ref"] or it["fname_base"]:
+            continue
+        ocr_l = it["_ocr_lower"]
+        if not ocr_l:
+            continue
+        for nm in all_known_names:
+            if _ocr_contains_name(ocr_l, nm):
+                it["candidate_names"].insert(0, nm)
+                name_counts[nm] = name_counts.get(nm, 0) + 1
+                break
+
     base_counts = {}
     for it in items:
         if not it["detected_ref"] and it["fname_base"]:
             base_counts[it["fname_base"]] = base_counts.get(it["fname_base"], 0) + 1
 
-    # Also merge filename-matched items into an existing ref group if customer base overlaps
-    ref_group_by_base = {}
+    reg_counts = {}
     for it in items:
-        if it["detected_ref"] and it["fname_base"] and len(it["fname_base"]) >= 4:
-            ref_group_by_base[it["fname_base"]] = it["detected_ref"]
+        if it["detected_reg"]:
+            reg_counts[it["detected_reg"]] = reg_counts.get(it["detected_reg"], 0) + 1
 
     grouped_map = {}
     order_keys = []
 
     for it in items:
         ref = it["detected_ref"]
+        reg = it["detected_reg"]
         fbase = it["fname_base"]
-        if not ref and fbase in ref_group_by_base:
-            ref = ref_group_by_base[fbase]
-            it["detected_ref"] = ref
 
+        # Priority 1: Loan / Ref ID
         if ref:
             gkey = f"ref::{ref}"
             label = ref
             reason = f"Matched Ref: {ref}"
+        # Priority 2: Filename customer/case base shared by 2+ images
         elif fbase and base_counts.get(fbase, 0) > 1:
             gkey = f"file::{fbase}"
             label = fbase
             reason = f"Matched Name/File: {fbase}"
+        # Priority 3: Vehicle Reg No. shared by 2+ images
+        elif reg and reg_counts.get(reg, 0) > 1:
+            gkey = f"reg::{reg}"
+            label = reg
+            reason = f"Matched Reg No: {reg}"
+        # Priority 4: OCR Customer Name matching an anchored ref group or another page in the batch
         else:
-            gkey = f"single::{it['image_id']}"
-            label = Path(it["file_name"]).stem
-            reason = "Single Image"
+            linked = None
+            for nm in it["candidate_names"]:
+                if nm in name_to_group and (name_to_group[nm][0].startswith("ref::") or name_counts.get(nm, 0) > 1):
+                    linked = name_to_group[nm]
+                    break
+            if linked:
+                gkey, label, reason = linked
+            else:
+                gkey = f"single::{it['image_id']}"
+                label = Path(it["file_name"]).stem
+                reason = "Single Image"
 
         if gkey not in grouped_map:
             grouped_map[gkey] = {
                 "label": label,
                 "reason": reason,
                 "images": [],
+                "_ocr_joined": "",
             }
             order_keys.append(gkey)
         grouped_map[gkey]["images"].append(it)
+        grouped_map[gkey]["_ocr_joined"] += " " + (it.get("_ocr_lower") or "")
+
+    # Strip internal helper key now that _ocr_joined is collected
+    for it in items:
+        it.pop("_ocr_lower", None)
+
+    # Final merge pass: if a 'name::' or 'file::' group's label appears inside a 'ref::' group's OCR or filename,
+    # merge that continuation-page group right into the 'ref::' group!
+    ref_keys = [k for k in order_keys if k.startswith("ref::")]
+    non_ref_keys = [k for k in order_keys if k.startswith("name::") or k.startswith("file::")]
+    merged_away = set()
+    for nk in non_ref_keys:
+        phrase = nk.split("::", 1)[1].strip().lower()
+        words = phrase.split()
+        if len(words) < 2:
+            continue
+        for rk in ref_keys:
+            rdata = grouped_map[rk]
+            ocr_hay = rdata["_ocr_joined"]
+            fname_hay = " ".join(im["fname_base"] for im in rdata["images"])
+            if phrase in ocr_hay or phrase in fname_hay or all(len(w) >= 3 and w in ocr_hay for w in words):
+                rdata["images"].extend(grouped_map[nk]["images"])
+                rdata["reason"] = f"Matched Ref + Name: {rdata['label']} ({phrase.title()})"
+                merged_away.add(nk)
+                break
+    order_keys = [k for k in order_keys if k not in merged_away]
+    for k in order_keys:
+        grouped_map[k].pop("_ocr_joined", None)
 
     groups = []
     for idx, gkey in enumerate(order_keys, start=1):

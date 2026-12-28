@@ -529,8 +529,11 @@ def img2pdf_export_endpoint(session_id):
         traceback.print_exc()
         return jsonify({"error": f"Failed to export PDF: {str(e)}"}), 500
 
-# Serve compiled frontend from dist/ if available
-DIST_DIR = BASE_DIR / "dist"
+# Serve compiled frontend from dist/ (PyInstaller-safe)
+if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    DIST_DIR = Path(sys._MEIPASS) / "dist"
+else:
+    DIST_DIR = BASE_DIR / "dist"
 
 @app.route("/", defaults={"path": ""})
 @app.route("/<path:path>")

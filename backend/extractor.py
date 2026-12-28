@@ -2,6 +2,7 @@ import os
 import re
 import csv
 import email
+import asyncio
 from email import policy
 from pathlib import Path
 import time
@@ -18,19 +19,61 @@ try:
 except ImportError:
     HAS_TESSERACT = False
 
-def run_ocr_on_pil(img: Image.Image, lang: str = "eng") -> str:
-    """
-    Runs cross-platform Tesseract OCR on a PIL Image object.
-    100% offline, works on Linux (Render/Docker), macOS, and Windows.
-    """
-    if not HAS_TESSERACT:
+try:
+    import winocr
+    HAS_WINOCR = True
+except ImportError:
+    HAS_WINOCR = False
+
+def _run_winocr_pil(img: Image.Image, lang: str = "en") -> str:
+    if not HAS_WINOCR:
         return ""
     try:
-        text = pytesseract.image_to_string(img, lang=lang)
-        return text.strip()
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                import concurrent.futures
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    result = pool.submit(asyncio.run, winocr.recognize_pil(img, lang=lang)).result()
+                    return result.text.strip()
+            result = loop.run_until_complete(winocr.recognize_pil(img, lang=lang))
+            return result.text.strip()
+        except RuntimeError:
+            result = asyncio.run(winocr.recognize_pil(img, lang=lang))
+            return result.text.strip()
     except Exception as e:
-        print(f"OCR error: {e}")
+        print(f"Windows OCR error: {e}")
         return ""
+
+def run_ocr_on_pil(img: Image.Image, lang: str = "eng") -> str:
+    """
+    Runs cross-platform OCR on a PIL Image object:
+      - Uses Tesseract OCR (pytesseract) when available (Linux/Render/macOS/Windows)
+      - Automatically falls back to Windows Native OCR (winocr) on Windows 10/11
+    """
+    # Downscale very large photos to keep RAM low and OCR fast
+    work_img = img
+    try:
+        max_dim = 1800
+        if max(img.size) > max_dim:
+            scale = max_dim / max(img.size)
+            new_size = (max(1, int(img.width * scale)), max(1, int(img.height * scale)))
+            work_img = img.resize(new_size, Image.Resampling.LANCZOS)
+    except Exception:
+        work_img = img
+
+    if HAS_TESSERACT:
+        try:
+            text = pytesseract.image_to_string(work_img, lang=lang)
+            if text and text.strip():
+                return text.strip()
+        except Exception as e:
+            print(f"Tesseract OCR fallback: {e}")
+
+    if HAS_WINOCR:
+        return _run_winocr_pil(work_img, lang="en")
+
+    return ""
 
 class DocumentExtractor:
     def __init__(self, extracted_text_dir: Path, uploads_dir: Path):
@@ -366,15 +409,15 @@ class DocumentExtractor:
             page = doc[page_num]
             text = page.get_text()
 
-            # If digital text is missing or sparse (< 40 chars), run Tesseract OCR on rendered page image
-            if len(text.strip()) < 40 and HAS_TESSERACT:
+            # If digital text is missing or sparse (< 40 chars), run OCR on rendered page image
+            if len(text.strip()) < 40 and (HAS_TESSERACT or HAS_WINOCR):
                 try:
                     pix = page.get_pixmap(dpi=200)
                     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
                     ocr_text = run_ocr_on_pil(img)
                     if len(ocr_text.strip()) > len(text.strip()):
                         text = ocr_text
-                        metadata[f"page_{page_num+1}_ocr"] = "Tesseract OCR"
+                        metadata[f"page_{page_num+1}_ocr"] = "Tesseract OCR" if HAS_TESSERACT else "Windows Native OCR"
                 except Exception as e:
                     metadata[f"page_{page_num+1}_ocr_warning"] = f"OCR failed: {str(e)}"
 
@@ -392,11 +435,11 @@ class DocumentExtractor:
             metadata["height"] = img.height
             metadata["mode"] = img.mode
 
-            # Run Tesseract OCR
+            # Run OCR (Tesseract or Windows Native OCR fallback)
             ocr_text = run_ocr_on_pil(img)
             if ocr_text:
                 text = ocr_text
-                metadata["ocr_engine"] = "Tesseract OCR (pytesseract)"
+                metadata["ocr_engine"] = "Tesseract OCR (pytesseract)" if HAS_TESSERACT else "Windows Native OCR (winocr)"
                 metadata["ocr_characters"] = len(ocr_text)
             else:
                 text = f"[Image File: {file_path.name} | Resolution: {img.width}x{img.height} | No readable text detected]"

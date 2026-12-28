@@ -9,6 +9,9 @@ dist/
 data/
 test_samples/
 test_save_dir/
+release/
+build_pyi/
+*.spec
 
 # Python
 __pycache__/

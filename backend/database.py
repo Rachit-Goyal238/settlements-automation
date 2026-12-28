@@ -1,11 +1,15 @@
 import sqlite3
 import os
+import sys
 import json
 from datetime import datetime
 from pathlib import Path
 
-# Paths
-BASE_DIR = Path(__file__).resolve().parent.parent
+# Paths (PyInstaller-safe: keep data/ next to the .exe when frozen)
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 DB_PATH = DATA_DIR / "settlements.db"
 UPLOADS_DIR = DATA_DIR / "uploads"

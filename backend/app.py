@@ -37,6 +37,14 @@ from image_to_pdf import (
 
 app = Flask(__name__)
 
+# Remove restrictive upload limits so large local batches (1,000+ photos/PDFs) never hit HTTP 413
+app.config["MAX_CONTENT_LENGTH"] = None
+app.config["MAX_FORM_MEMORY_SIZE"] = 50 * 1024 * 1024  # 50 MB
+app.config["MAX_FORM_PARTS"] = 10000
+app.request_class.max_content_length = None
+app.request_class.max_form_memory_size = 50 * 1024 * 1024
+app.request_class.max_form_parts = 10000
+
 # Ensure DB and directories exist
 init_db()
 extractor = DocumentExtractor(EXTRACTED_TEXT_DIR, UPLOADS_DIR)

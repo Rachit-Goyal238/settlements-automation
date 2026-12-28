@@ -343,6 +343,7 @@ export function TemplateRulesView() {
                     >
                       <option value="receipt_recon">Receipt Recon (M-CAPS)</option>
                       <option value="loan_settlement">Loan Settlement (YesBank)</option>
+                      <option value="repo_kit">Repo Kit (YesBank)</option>
                       <option value="custom">Custom Rules Only</option>
                     </select>
                   </div>
@@ -570,6 +571,145 @@ export function TemplateRulesView() {
                           className="accent-emerald-600"
                         />
                         <span>Verify Loan No., Instalments & Due Date</span>
+                      </label>
+                    </div>
+                  </Card>
+                </>
+              )}
+
+              {engineType === 'repo_kit' && (
+                <>
+                  <Card className="p-4 space-y-3">
+                    <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
+                      <div className="flex items-center gap-2">
+                        <FileText className="h-4 w-4 text-emerald-500" />
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                            1. Repokit PDF &amp; Replicate No. Verification
+                          </h4>
+                          <p className="text-[11px] text-slate-400">
+                            Matches LAN No., Customer Name, and printed Repokit No. vs MIS; marks missing PDFs as Not Found.
+                          </p>
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={rules.repokit_pdf_check?.enabled ?? true}
+                        onChange={(e) => updateRule('repokit_pdf_check', 'enabled', e.target.checked)}
+                        className="h-4 w-4 rounded accent-emerald-600"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                      <label className="flex items-center gap-2 p-2 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={rules.repokit_pdf_check?.match_repokit_no ?? true}
+                          onChange={(e) => updateRule('repokit_pdf_check', 'match_repokit_no', e.target.checked)}
+                          className="accent-emerald-600"
+                        />
+                        <span>Verify Repokit / Replicate No. Match</span>
+                      </label>
+                      <label className="flex items-center gap-2 p-2 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={rules.issuance_approval_check?.require_repo_after_approval ?? true}
+                          onChange={(e) => updateRule('issuance_approval_check', 'require_repo_after_approval', e.target.checked)}
+                          className="accent-emerald-600"
+                        />
+                        <span>Require Repo Date &ge; Issuance Approval Date</span>
+                      </label>
+                    </div>
+                  </Card>
+
+                  <Card className="p-4 space-y-3">
+                    <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
+                      <div className="flex items-center gap-2">
+                        <Clock className="h-4 w-4 text-amber-500" />
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                            2. Repo Timing &amp; Inventory Sheet Rules
+                          </h4>
+                          <p className="text-[11px] text-slate-400">
+                            Checks 08:00–19:00 window, yard arrival gap, and exempts blank surrendering person name/sign.
+                          </p>
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={rules.repo_timing_check?.enabled ?? true}
+                        onChange={(e) => updateRule('repo_timing_check', 'enabled', e.target.checked)}
+                        className="h-4 w-4 rounded accent-emerald-600"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                      <div>
+                        <label className="text-[11px] text-slate-500 block mb-1">Start Window</label>
+                        <input
+                          type="text"
+                          value={rules.repo_timing_check?.start_time || '08:00'}
+                          onChange={(e) => updateRule('repo_timing_check', 'start_time', e.target.value)}
+                          className="w-full text-xs font-mono px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-slate-500 block mb-1">End Window</label>
+                        <input
+                          type="text"
+                          value={rules.repo_timing_check?.end_time || '19:00'}
+                          onChange={(e) => updateRule('repo_timing_check', 'end_time', e.target.value)}
+                          className="w-full text-xs font-mono px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 p-2 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 cursor-pointer col-span-2 sm:col-span-1">
+                        <input
+                          type="checkbox"
+                          checked={rules.inventory_check?.exempt_surrender_person_blank ?? true}
+                          onChange={(e) => updateRule('inventory_check', 'exempt_surrender_person_blank', e.target.checked)}
+                          className="accent-emerald-600"
+                        />
+                        <span>Exempt Blank Surrender Name/Sign</span>
+                      </label>
+                    </div>
+                  </Card>
+
+                  <Card className="p-4 space-y-3">
+                    <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
+                      <div className="flex items-center gap-2">
+                        <ShieldCheck className="h-4 w-4 text-blue-500" />
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                            3. Release Docs, LRN/Pre-Sale &amp; KYC Rules
+                          </h4>
+                          <p className="text-[11px] text-slate-400">
+                            Restricts release checks to Repo Release cases; PAN allowed, Aadhaar flagged; missing LRN/Pre-Sale left blank.
+                          </p>
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={rules.release_docs_check?.enabled ?? true}
+                        onChange={(e) => updateRule('release_docs_check', 'enabled', e.target.checked)}
+                        className="h-4 w-4 rounded accent-emerald-600"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                      <label className="flex items-center gap-2 p-2 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={rules.kyc_check?.flag_aadhaar ?? true}
+                          onChange={(e) => updateRule('kyc_check', 'flag_aadhaar', e.target.checked)}
+                          className="accent-emerald-600"
+                        />
+                        <span>Allow PAN Only (Flag Aadhaar as Observation)</span>
+                      </label>
+                      <label className="flex items-center gap-2 p-2 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={rules.lrn_presale_check?.leave_blank_when_missing ?? true}
+                          onChange={(e) => updateRule('lrn_presale_check', 'leave_blank_when_missing', e.target.checked)}
+                          className="accent-emerald-600"
+                        />
+                        <span>Leave Missing LRN / Pre-Sale Blank for Manual Update</span>
                       </label>
                     </div>
                   </Card>

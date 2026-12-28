@@ -100,7 +100,7 @@ export interface CustomRule {
 
 export interface TemplateConfig {
   name: string;
-  engine_type?: 'receipt_recon' | 'loan_settlement' | 'custom';
+  engine_type?: 'receipt_recon' | 'loan_settlement' | 'repo_kit' | 'custom';
   description: string;
   primary_keys: string[];
   anchor_key: string;
@@ -179,6 +179,43 @@ export interface TemplateConfig {
       require_instalments: boolean;
       require_due_date: boolean;
       require_downgrade_if_link_loan: boolean;
+    };
+    // Repo Kit rules
+    repokit_pdf_check?: {
+      enabled: boolean;
+      match_repokit_no: boolean;
+      check_agency_stamps: boolean;
+    };
+    repo_timing_check?: {
+      enabled: boolean;
+      start_time: string;
+      end_time: string;
+      require_yard_gap_hours: number;
+      check_identical_mileage: boolean;
+    };
+    issuance_approval_check?: {
+      enabled: boolean;
+      require_repo_after_approval: boolean;
+    };
+    lrn_presale_check?: {
+      enabled: boolean;
+      leave_blank_when_missing: boolean;
+    };
+    release_docs_check?: {
+      enabled: boolean;
+      restrict_to_release_cases: boolean;
+      require_indemnity_bond: boolean;
+      require_bsr_approval: boolean;
+    };
+    kyc_check?: {
+      enabled: boolean;
+      allow_pan: boolean;
+      flag_aadhaar: boolean;
+    };
+    inventory_check?: {
+      enabled: boolean;
+      exempt_surrender_person_blank: boolean;
+      require_police_intimation_time: boolean;
     };
   };
   custom_rules?: CustomRule[];

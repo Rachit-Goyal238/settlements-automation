@@ -248,6 +248,82 @@ def init_db():
             datetime.utcnow().isoformat()
         ))
 
+    # Seed 'YesBank Repo Kit' template if missing
+    cursor.execute("SELECT COUNT(*) FROM templates WHERE id = 'tpl_yesbank_repo_kit'")
+    if cursor.fetchone()[0] == 0:
+        repo_kit_config = {
+            "name": "YesBank Repo Kit",
+            "engine_type": "repo_kit",
+            "description": "Monthly Repo Kit audit: Repo Tracker MIS, Repokits PDFs, Issuance Approval emails, LRN & Pre-Sale links, Release Docs, Indemnity Bond/BSR, and PAN-only KYC check.",
+            "primary_keys": ["LAN No", "Customer Name", "Repokit No."],
+            "anchor_key": "LAN No",
+            "source_sheet": "ALL",
+            "output_columns": [
+                "Repokit PDF Status",
+                "Repokit No. Match",
+                "Issuance Approval Status",
+                "Repo Timing Check",
+                "LRN File / Link Status",
+                "Pre-Sale File / Link Status",
+                "Release Docs Status",
+                "KYC Check",
+                "Indemnity Bond / BSR Check",
+                "Inventory / Stamp / Signature Check",
+                "Final Observations"
+            ],
+            "rules": {
+                "repokit_pdf_check": {
+                    "enabled": True,
+                    "match_repokit_no": True,
+                    "check_agency_stamps": True
+                },
+                "repo_timing_check": {
+                    "enabled": True,
+                    "start_time": "08:00",
+                    "end_time": "19:00",
+                    "require_yard_gap_hours": 1,
+                    "check_identical_mileage": True
+                },
+                "issuance_approval_check": {
+                    "enabled": True,
+                    "require_repo_after_approval": True
+                },
+                "lrn_presale_check": {
+                    "enabled": True,
+                    "leave_blank_when_missing": True
+                },
+                "release_docs_check": {
+                    "enabled": True,
+                    "restrict_to_release_cases": True,
+                    "require_indemnity_bond": True,
+                    "require_bsr_approval": True
+                },
+                "kyc_check": {
+                    "enabled": True,
+                    "allow_pan": True,
+                    "flag_aadhaar": True
+                },
+                "inventory_check": {
+                    "enabled": True,
+                    "exempt_surrender_person_blank": True,
+                    "require_police_intimation_time": True
+                }
+            },
+            "custom_rules": []
+        }
+        cursor.execute("""
+            INSERT INTO templates (id, name, description, config, is_default, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            "tpl_yesbank_repo_kit",
+            "YesBank Repo Kit",
+            "Monthly Repo Kit audit: Repo Tracker MIS, Repokits PDFs, Issuance Approval emails, LRN & Pre-Sale links, Release Docs, Indemnity Bond/BSR, and PAN-only KYC check.",
+            json.dumps(repo_kit_config),
+            1,
+            datetime.utcnow().isoformat(),
+            datetime.utcnow().isoformat()
+        ))
+
     # Reconciliation results table
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS reconciliation_results (

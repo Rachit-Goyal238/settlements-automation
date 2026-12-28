@@ -14,6 +14,7 @@ from database import (
 )
 from custom_rules_engine import build_batch_excel_index, evaluate_custom_rules
 from loan_settlement_engine import populate_loan_settlement_workbook
+from repo_kit_engine import populate_repo_kit_workbook
 
 def is_second_or_fourth_saturday(d: date) -> bool:
     if d.weekday() != 5:  # 5 is Saturday
@@ -574,9 +575,22 @@ class SettlementReconciler:
         reconciler = SettlementReconciler(batch_id, template_id)
         docs = reconciler._load_batch_documents()
 
-        # Dispatch to Loan Settlement engine if configured
+        # Dispatch to Loan Settlement or Repo Kit engine if configured
         if config.get("engine_type") == "loan_settlement":
             return populate_loan_settlement_workbook(
+                target_wb_path=target_wb_path,
+                batch_id=batch_id,
+                template_id=template_id,
+                reconciler=reconciler,
+                docs=docs,
+                parse_to_date=parse_to_date,
+                format_date_clean=format_date_clean,
+                extract_date_from_text=extract_date_from_text,
+                sheet_name=sheet_name,
+                output_path=output_path
+            )
+        if config.get("engine_type") == "repo_kit":
+            return populate_repo_kit_workbook(
                 target_wb_path=target_wb_path,
                 batch_id=batch_id,
                 template_id=template_id,

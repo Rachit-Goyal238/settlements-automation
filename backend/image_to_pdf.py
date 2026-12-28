@@ -20,29 +20,91 @@ def _sanitize_name(name: str, fallback: str = "document") -> str:
     return cleaned[:80] or fallback
 
 
+DOC_NOISE_WORDS = {
+    "agr", "agrmnt", "agreement", "bond", "indemnity", "witn", "witness",
+    "kyc", "pan", "aadhaar", "aadhar", "page", "pg", "part", "img", "image",
+    "scan", "photo", "pic", "copy", "front", "back", "release", "letter",
+    "inv", "inventory", "repokit", "repo", "kit", "receipt", "whatsapp",
+    "doc", "document", "pdf", "signed", "sign", "stamp", "authority",
+    "surrender", "police", "intimation", "bsr", "final", "offer", "valuation",
+    "insurance", "idv", "declaration", "mail", "email", "approval", "file",
+}
+
+
+def _normalize_id_token(token: str) -> str:
+    """
+    Normalizes common OCR lookalikes in the numeric tail of a loan/ref ID.
+    Example: 'ALNOO0101349868' -> 'ALN000101349868'
+    """
+    t = re.sub(r"[^A-Z0-9]", "", (token or "").upper())
+    # Match known bank prefixes first so an OCR'd 'O' right after ALN isn't swallowed into the prefix
+    m = re.match(r"^(ALN|FMA|UCL|UCV|CVL|PLN|INE|YBL|LAN|SET|REC|RCPT|LN)([A-Z0-9]{5,})$", t)
+    if not m:
+        m = re.match(r"^([A-Z]{2,3})([0-9OIQl][A-Z0-9]{5,})$", t)
+    if m:
+        prefix, tail = m.group(1), m.group(2)
+        tail = tail.replace("O", "0").replace("Q", "0").replace("I", "1").replace("L", "1")
+        return prefix + tail
+    return t
+
+
+def _ids_similar(a: str, b: str) -> bool:
+    """Returns True if two long normalized IDs are equal or differ by at most 1 char."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if len(a) == len(b) and len(a) >= 10:
+        diffs = sum(1 for x, y in zip(a, b) if x != y)
+        return diffs <= 1
+    return False
+
+
 def _extract_filename_base_and_page(filename: str) -> tuple[str, int | None]:
     """
-    Strips trailing page/serial markers from a filename.
+    Extracts a clean grouping key (e.g. customer/case name) and page number from a filename.
     Examples:
-      'offer_letter_p2.jpg' -> ('offer_letter', 2)
-      'doc-page-01.png'     -> ('doc', 1)
-      'scan (3).jpeg'       -> ('scan', 3)
-      'receipt_002.png'     -> ('receipt', 2)
+      'offer_letter_p2.jpg'            -> ('offer letter', 2)
+      'doc-page-01.png'                -> ('doc', 1)
+      'suresh purohit agr3.jpg'        -> ('suresh purohit', 3)
+      'Suresh purohit witn1 bond 2.jpg'-> ('suresh purohit', 2)
+      'scan (3).jpeg'                  -> ('scan', 3)
     """
     stem = Path(filename).stem.strip()
-    patterns = [
-        r"^(.*?)[_\-\s]*(?:page|pg|part|p)[_\-\s]*0*(\d+)$",
-        r"^(.*?)\s*\(\s*0*(\d+)\s*\)$",
-        r"^(.*?)[_\-\s]+0*(\d{1,3})$",
-    ]
-    for pat in patterns:
-        m = re.match(pat, stem, re.IGNORECASE)
+    page_num = None
+
+    # Capture trailing page number if present
+    for pat in (
+        r"(?:page|pg|part|p|agr|bond|witn)[_\-\s]*0*(\d{1,3})$",
+        r"\(\s*0*(\d{1,3})\s*\)$",
+        r"[_\-\s]+0*(\d{1,3})$",
+    ):
+        m = re.search(pat, stem, re.IGNORECASE)
         if m:
-            base = m.group(1).strip(" _-.")
-            num = int(m.group(2))
-            if base:
-                return base.lower(), num
-    return stem.lower(), None
+            page_num = int(m.group(1))
+            break
+
+    # Tokenize and strip noise words & pure numbers to uncover shared case/customer name
+    tokens = re.split(r"[\s_\-\.()]+", stem.lower())
+    clean_tokens = []
+    for tok in tokens:
+        if not tok:
+            continue
+        # Strip trailing digits from doc-type tokens like 'agr3', 'witn1', 'p2'
+        alpha_only = re.sub(r"\d+$", "", tok)
+        if tok.isdigit() or (alpha_only in DOC_NOISE_WORDS):
+            continue
+        clean_tokens.append(tok)
+
+    if clean_tokens:
+        # Reject generic camera / WhatsApp prefixes so unrelated photos rely on OCR instead
+        joined = " ".join(clean_tokens)
+        if re.match(r"^(?:img|dsc|cam|pic|pxl|wa\d+|screenshot|image|\d{8})$", joined) or all(
+            re.match(r"^(?:img|wa\d+|\d{6,8}|dsc\d*|cam\d*|pxl|screenshot)$", t) for t in clean_tokens
+        ):
+            return "", page_num
+        return joined, page_num
+    return "", page_num
 
 
 def _extract_ocr_page_info(text: str) -> tuple[int | None, int | None, str]:
@@ -69,31 +131,44 @@ def _extract_ocr_page_info(text: str) -> tuple[int | None, int | None, str]:
     return None, None, ""
 
 
-def _extract_reference_id(text: str) -> str:
+def _extract_reference_id(text: str, filename: str = "") -> str:
     """
-    Extracts strong document identifier (Loan No, Settlement ID, Receipt No, Account No, Regdnum)
-    from OCR text to group multi-page scans of the same document.
+    Extracts strong document identifier (LAN / Loan No, Agreement/AGR No,
+    Repokit/Replicate No, Settlement ID, Receipt No, Regdnum, Chassis No)
+    from BOTH filename and OCR text, normalizing OCR lookalikes (O->0, I/l->1).
     """
-    if not text:
-        return ""
-    patterns = [
-        r"(?:loan\s*(?:no\.?|number|id)|account\s*(?:no\.?|number))\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{3,20})",
-        r"(?:settlement\s*id|caps\s*id)\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{3,20})",
-        r"(?:receipt\s*(?:no\.?|number))\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{3,20})",
+    sources = [filename or "", text or ""]
+    labeled_patterns = [
+        r"(?:lan\s*(?:no\.?|number)?|loan\s*(?:no\.?|number|id)|account\s*(?:no\.?|number))\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{5,22})",
+        r"(?:agr(?:eement)?(?:\s*mnt)?\s*(?:no\.?|number)?)\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{5,22})",
+        r"(?:repo\s*kit\s*(?:no\.?|number)?|replicate\s*(?:no\.?|number)?)\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{5,22})",
+        r"(?:settlement\s*id|caps\s*id)\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{4,20})",
+        r"(?:receipt\s*(?:no\.?|number))\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{4,20})",
         r"(?:reg(?:d\.?|istration)?\s*(?:no\.?|num(?:ber)?))\s*[:\-#]?\s*([A-Z]{2}\d{2}[A-Z]{1,3}\d{3,4})",
-        r"(?:ref(?:erence)?\s*(?:no\.?|number|id))\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{3,20})",
+        r"(?:chassis\s*(?:no\.?|number)?)\s*[:\-#]?\s*([A-Z0-9]{10,20})",
+        r"(?:ref(?:erence)?\s*(?:no\.?|number|id))\s*[:\-#]?\s*([A-Z0-9][A-Z0-9\-/]{5,22})",
     ]
-    for pat in patterns:
-        m = re.search(pat, text, re.IGNORECASE)
-        if m:
-            token = m.group(1).strip().upper()
-            # Avoid matching generic words like "NUMBER" or "DATE"
-            if any(ch.isdigit() for ch in token):
-                return token
-    # Fallback: common YesBank-style codes anywhere in text
-    m_code = re.search(r"\b((?:LN|SET|CVL|PLN|REC|RCPT)[A-Z0-9]{3,16})\b", text, re.IGNORECASE)
-    if m_code and any(ch.isdigit() for ch in m_code.group(1)):
-        return m_code.group(1).upper()
+    code_patterns = [
+        # All known YesBank loan / repokit / settlement prefixes (incl. OCR lookalikes O/I)
+        r"\b((?:ALN|FMA|UCL|UCV|CVL|PLN|INE|YBL|LAN|LN|SET|REC|RCPT)[A-Z0-9]{6,18})\b",
+        # General bank loan ID shape: 2-4 uppercase letters followed by 8-14 digits (with OCR O/I tolerance)
+        r"\b([A-Z]{2,4}[0-9OIQl]{8,14})\b",
+    ]
+
+    for src in sources:
+        if not src:
+            continue
+        for pat in labeled_patterns:
+            m = re.search(pat, src, re.IGNORECASE)
+            if m:
+                norm = _normalize_id_token(m.group(1))
+                if len(norm) >= 6 and sum(ch.isdigit() for ch in norm) >= 4:
+                    return norm
+        for pat in code_patterns:
+            for m in re.finditer(pat, src, re.IGNORECASE):
+                norm = _normalize_id_token(m.group(1))
+                if len(norm) >= 8 and sum(ch.isdigit() for ch in norm) >= 6:
+                    return norm
     return ""
 
 
@@ -124,7 +199,7 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
 
         ocr_page, ocr_total, page_label = _extract_ocr_page_info(ocr_text)
         fname_base, fname_page = _extract_filename_base_and_page(f["file_name"])
-        detected_ref = _extract_reference_id(ocr_text)
+        detected_ref = _extract_reference_id(ocr_text, f["file_name"])
 
         page_no = ocr_page if ocr_page is not None else fname_page
         if not page_label and fname_page is not None:
@@ -146,26 +221,53 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
         })
 
     # Grouping strategy:
-    # 1. Strong OCR Reference ID (Loan No / Settlement ID / Receipt No / Regdnum)
-    # 2. Otherwise, filename base prefix (when >= 2 images share the same base)
+    # 1. Strong Reference ID (Loan / LAN / AGR / Repokit / Settlement / Receipt No) with fuzzy 1-char OCR merge
+    # 2. Shared cleaned filename / customer name tokens (e.g. 'suresh purohit agr3' + 'Suresh purohit witn 2' -> 'suresh purohit')
     # 3. Otherwise, standalone group per image
+    canonical_refs = []
+    for it in items:
+        ref = it["detected_ref"]
+        if not ref:
+            continue
+        matched_canon = None
+        for cref in canonical_refs:
+            if _ids_similar(ref, cref):
+                matched_canon = cref
+                break
+        if matched_canon:
+            it["detected_ref"] = matched_canon
+        else:
+            canonical_refs.append(ref)
+
     base_counts = {}
     for it in items:
         if not it["detected_ref"] and it["fname_base"]:
             base_counts[it["fname_base"]] = base_counts.get(it["fname_base"], 0) + 1
 
+    # Also merge filename-matched items into an existing ref group if customer base overlaps
+    ref_group_by_base = {}
+    for it in items:
+        if it["detected_ref"] and it["fname_base"] and len(it["fname_base"]) >= 4:
+            ref_group_by_base[it["fname_base"]] = it["detected_ref"]
+
     grouped_map = {}
     order_keys = []
 
     for it in items:
-        if it["detected_ref"]:
-            gkey = f"ref::{it['detected_ref']}"
-            label = it["detected_ref"]
-            reason = f"Matched Ref: {it['detected_ref']}"
-        elif it["fname_base"] and base_counts.get(it["fname_base"], 0) > 1:
-            gkey = f"file::{it['fname_base']}"
-            label = it["fname_base"]
-            reason = f"Matched Filename: {it['fname_base']}"
+        ref = it["detected_ref"]
+        fbase = it["fname_base"]
+        if not ref and fbase in ref_group_by_base:
+            ref = ref_group_by_base[fbase]
+            it["detected_ref"] = ref
+
+        if ref:
+            gkey = f"ref::{ref}"
+            label = ref
+            reason = f"Matched Ref: {ref}"
+        elif fbase and base_counts.get(fbase, 0) > 1:
+            gkey = f"file::{fbase}"
+            label = fbase
+            reason = f"Matched Name/File: {fbase}"
         else:
             gkey = f"single::{it['image_id']}"
             label = Path(it["file_name"]).stem

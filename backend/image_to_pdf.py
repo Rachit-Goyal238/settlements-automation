@@ -3,6 +3,7 @@ import json
 import re
 import uuid
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
 import fitz  # PyMuPDF
@@ -148,18 +149,53 @@ NAME_STOPWORDS = {
 }
 
 
+def _extract_capture_timestamp(filename: str, img_path: Path | None = None) -> datetime | None:
+    """
+    Extracts photo capture timestamp from phone camera filenames like:
+      - IMG_20261215_105656788_HDR.jpg
+      - 20261215_123139PMByGPSMapCamera.jpg
+      - 20261215_105656.jpg
+    Falls back to image EXIF DateTimeOriginal if present.
+    """
+    m = re.search(r"(\d{4})(\d{2})(\d{2})[_\-]?(\d{2})(\d{2})(\d{2})(?:\d{0,3})(AM|PM)?", filename or "", re.IGNORECASE)
+    if m:
+        yyyy, mo, dd, hh, mi, ss, ampm = m.groups()
+        hh_i = int(hh)
+        if ampm:
+            ap = ampm.upper()
+            if ap == "PM" and hh_i < 12:
+                hh_i += 12
+            elif ap == "AM" and hh_i == 12:
+                hh_i = 0
+        try:
+            return datetime(int(yyyy), int(mo), int(dd), hh_i, int(mi), int(ss))
+        except ValueError:
+            pass
+    if img_path and img_path.exists():
+        try:
+            with Image.open(img_path) as im:
+                exif = im.getexif()
+                raw_dt = exif.get(36867) or exif.get(306)  # DateTimeOriginal / DateTime
+                if raw_dt:
+                    return datetime.strptime(str(raw_dt).strip()[:19], "%Y:%m:%d %H:%M:%S")
+        except Exception:
+            pass
+    return None
+
+
 def _extract_reference_id(text: str, filename: str = "") -> str:
     """
-    Extracts strong document identifier (LAN / Loan No, Agreement/AGR No,
-    Repokit/Replicate No, Settlement ID, Receipt No, Regdnum, Chassis No)
+    Extracts strong document identifier (LAN / Loan No, Contract No, Agreement/AGR No,
+    Repokit/Sr. No., Settlement ID, Receipt No, Regdnum, Chassis No)
     from BOTH filename and OCR text, normalizing OCR lookalikes (O->0, I/l->1)
     and never swallowing trailing words like 'DATED'.
     """
     sources = [filename or "", text or ""]
-    exact_bank_pat = r"(?:ALN|FMA|UCL|UCV|CVL|PLN|INE|YBL|LAN|LN)[0-9OIQl]{8,14}"
+    exact_bank_pat = r"(?:ALN|FMA|UCL|UCV|CVL|PLN|INE|YBL|LAN|TCF|LN)[A-Z0-9]{0,2}[0-9OIQl]{6,14}"
     labeled_patterns = [
-        rf"(?:lan\s*(?:no\.?|number)?|loan\s*(?:no\.?|number|id)|account\s*(?:no\.?|number)|agr(?:eement)?(?:\s*mnt)?\s*(?:no\.?|number)?)\s*[:\-#]?\s*({exact_bank_pat})",
-        r"(?:lan\s*(?:no\.?|number)?|loan\s*(?:no\.?|number|id)|account\s*(?:no\.?|number))\s*[:\-#]?\s*([A-Z0-9]{6,18})(?=\b|dated|for|reg)",
+        rf"(?:lan\s*(?:no\.?|number)?|loan\s*(?:no\.?|number|id)|account\s*(?:no\.?|number)|contract\s*(?:no\.?|number)|agr(?:eement)?(?:\s*mnt)?\s*(?:no\.?|number)?)\s*[:\-#]?\s*({exact_bank_pat})",
+        r"(?:sr\.?\s*no\.?)\s*[:\-#]?\s*([0-9]{8,14})",
+        r"(?:lan\s*(?:no\.?|number)?|loan\s*(?:no\.?|number|id)|account\s*(?:no\.?|number)|contract\s*(?:no\.?|number))\s*[:\-#]?\s*([A-Z0-9]{6,18})(?=\b|dated|for|reg)",
         r"(?:agr(?:eement)?(?:\s*mnt)?\s*(?:no\.?|number)?)\s*[:\-#]?\s*([A-Z0-9]{6,18})(?=\b|dated|for|reg)",
         r"(?:repo\s*kit\s*(?:no\.?|number)?|replicate\s*(?:no\.?|number)?)\s*[:\-#]?\s*([A-Z0-9]{6,18})",
         r"(?:settlement\s*id|caps\s*id)\s*[:\-#]?\s*([A-Z0-9]{5,18})",
@@ -171,7 +207,7 @@ def _extract_reference_id(text: str, filename: str = "") -> str:
     code_patterns = [
         rf"\b({exact_bank_pat})(?:dated|for|reg)?\b",
         r"\b((?:SET|REC|RCPT)[0-9OIQl]{4,14})\b",
-        r"\b([A-Z]{2}\d{2}[A-Z]{1,2}\d{4})\b",  # Vehicle Reg No e.g. HR26FM5644
+        r"\b([A-Z]{2}\d{2}[A-Z]{1,2}\d{4})\b",  # Vehicle Reg No e.g. HR26FM5644, AS01TC0868
     ]
 
     for src in sources:
@@ -267,6 +303,7 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
         detected_ref = _extract_reference_id(ocr_text, f["file_name"])
         detected_reg = _extract_vehicle_reg_no(ocr_text)
         candidate_names = _extract_customer_names(ocr_text, fname_base)
+        capture_dt = _extract_capture_timestamp(f["file_name"], img_path)
 
         page_no = ocr_page if ocr_page is not None else fname_page
         if not page_label and fname_page is not None:
@@ -288,7 +325,57 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
             "detected_page_label": page_label,
             "ocr_preview": (ocr_text or "")[:180].replace("\n", " ").strip(),
             "_ocr_lower": (ocr_text or "").lower(),
+            "_capture_dt": capture_dt,
         })
+
+    # Pre-check: Are most images sequential camera-burst phone shots (e.g. IMG_20261215_105656...)?
+    # When flipping pages of physical files, consecutive shots are <= 30s apart with longer pauses between files.
+    ts_items = sorted([it for it in items if it["_capture_dt"] is not None], key=lambda x: x["_capture_dt"])
+    burst_id_by_img = {}
+    if len(ts_items) >= 4:
+        b_idx = 0
+        prev_dt = None
+        for it in ts_items:
+            dt = it["_capture_dt"]
+            if prev_dt is None or (dt - prev_dt).total_seconds() > 30:
+                b_idx += 1
+            burst_id_by_img[it["image_id"]] = b_idx
+            prev_dt = dt
+        # Only activate burst mode if it actually forms multi-page bursts (not 1 image per burst)
+        burst_counts = {}
+        for bid in burst_id_by_img.values():
+            burst_counts[bid] = burst_counts.get(bid, 0) + 1
+        if sum(1 for c in burst_counts.values() if c >= 2) == 0:
+            burst_id_by_img = {}
+
+    # If burst mode is active, assign each burst a clean label from the best Loan/Sr.No./Reg/Time inside it!
+    burst_meta = {}
+    if burst_id_by_img:
+        for it in ts_items:
+            bid = burst_id_by_img[it["image_id"]]
+            if bid not in burst_meta:
+                burst_meta[bid] = {"refs": [], "regs": [], "start_dt": it["_capture_dt"], "end_dt": it["_capture_dt"], "count": 0}
+            bm = burst_meta[bid]
+            bm["end_dt"] = it["_capture_dt"]
+            bm["count"] += 1
+            if it["detected_ref"]:
+                bm["refs"].append(it["detected_ref"])
+            if it["detected_reg"]:
+                bm["regs"].append(it["detected_reg"])
+        for bid, bm in burst_meta.items():
+            # Pick most frequent ref inside this burst as the PDF name
+            best_ref = max(set(bm["refs"]), key=bm["refs"].count) if bm["refs"] else ""
+            best_reg = max(set(bm["regs"]), key=bm["regs"].count) if bm["regs"] else ""
+            t_range = f"{bm['start_dt'].strftime('%H:%M:%S')}–{bm['end_dt'].strftime('%H:%M:%S')}"
+            if best_ref:
+                bm["label"] = best_ref
+                bm["reason"] = f"Matched Burst + Ref: {best_ref} ({t_range})"
+            elif best_reg:
+                bm["label"] = best_reg
+                bm["reason"] = f"Matched Burst + Reg: {best_reg} ({t_range})"
+            else:
+                bm["label"] = f"Scan_{bm['start_dt'].strftime('%H%M%S')}"
+                bm["reason"] = f"Camera Burst ({t_range})"
 
     # Grouping strategy (Union-Find style multi-pass linker):
     # 1. Strong Reference ID (Loan / LAN / AGR / Repokit / Settlement / Receipt No) with fuzzy 1-char OCR merge
@@ -366,8 +453,15 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
         reg = it["detected_reg"]
         fbase = it["fname_base"]
 
+        # Priority 0: Camera-burst session (keeps all pages of a flipped physical file together in chronological order!)
+        bid = burst_id_by_img.get(it["image_id"])
+        if bid and burst_meta.get(bid, {}).get("count", 0) >= 2:
+            bm = burst_meta[bid]
+            gkey = f"burst::{bid}"
+            label = bm["label"]
+            reason = bm["reason"]
         # Priority 1: Loan / Ref ID
-        if ref:
+        elif ref:
             gkey = f"ref::{ref}"
             label = ref
             reason = f"Matched Ref: {ref}"
@@ -406,9 +500,10 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
         grouped_map[gkey]["images"].append(it)
         grouped_map[gkey]["_ocr_joined"] += " " + (it.get("_ocr_lower") or "")
 
-    # Strip internal helper key now that _ocr_joined is collected
+    # Strip internal helper keys now that _ocr_joined is collected
     for it in items:
         it.pop("_ocr_lower", None)
+        it.pop("_capture_dt", None)
 
     # Final merge pass: if a 'name::' or 'file::' group's label appears inside a 'ref::' group's OCR or filename,
     # merge that continuation-page group right into the 'ref::' group!

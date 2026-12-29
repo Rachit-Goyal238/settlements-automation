@@ -229,6 +229,28 @@ def _extract_reference_id(text: str, filename: str = "") -> str:
     return ""
 
 
+def _extract_loan_only_id(text: str, filename: str = "") -> str:
+    """Extracts Loan/Contract/Sr.No./Receipt/Settlement ID (NOT Vehicle Reg No)."""
+    sources = [filename or "", text or ""]
+    exact_bank_pat = r"(?:ALN|FMA|UCL|UCV|CVL|PLN|INE|YBL|LAN|TCF|LN)[A-Z0-9]{0,2}[0-9OIQl]{6,14}"
+    for src in sources:
+        if not src:
+            continue
+        for pat in (
+            rf"(?:lan\s*(?:no\.?|number)?|loan\s*(?:no\.?|number|id)|account\s*(?:no\.?|number)|contract\s*(?:no\.?|number)|agr(?:eement)?(?:\s*mnt)?\s*(?:no\.?|number)?)\s*[:\-#]?\s*({exact_bank_pat})",
+            r"(?:sr\.?\s*no\.?)\s*[:\-#]?\s*([0-9]{8,14})",
+            rf"\b({exact_bank_pat})(?:dated|for|reg)?\b",
+            r"\b((?:SET|REC|RCPT)[0-9OIQl]{4,14})\b",
+        ):
+            m = re.search(pat, src, re.IGNORECASE)
+            if m:
+                raw = re.sub(r"(?:DATED|FOR|REG|MODEL)$", "", m.group(1).strip().upper())
+                norm = _normalize_id_token(raw)
+                if len(norm) >= 6 and sum(ch.isdigit() for ch in norm) >= 4:
+                    return norm
+    return ""
+
+
 def _extract_vehicle_reg_no(text: str) -> str:
     if not text:
         return ""
@@ -300,7 +322,8 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
 
         ocr_page, ocr_total, page_label = _extract_ocr_page_info(ocr_text)
         fname_base, fname_page = _extract_filename_base_and_page(f["file_name"])
-        detected_ref = _extract_reference_id(ocr_text, f["file_name"])
+        detected_loan = _extract_loan_only_id(ocr_text, f["file_name"])
+        detected_ref = detected_loan or _extract_reference_id(ocr_text, f["file_name"])
         detected_reg = _extract_vehicle_reg_no(ocr_text)
         candidate_names = _extract_customer_names(ocr_text, fname_base)
         capture_dt = _extract_capture_timestamp(f["file_name"], img_path)
@@ -316,6 +339,7 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
             "width": width,
             "height": height,
             "preview_url": f"/api/img2pdf/{session_id}/image/{f['image_id']}",
+            "detected_loan": detected_loan,
             "detected_ref": detected_ref,
             "detected_reg": detected_reg,
             "candidate_names": candidate_names,
@@ -329,16 +353,37 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
         })
 
     # Pre-check: Are most images sequential camera-burst phone shots (e.g. IMG_20261215_105656...)?
-    # When flipping pages of physical files, consecutive shots are <= 30s apart with longer pauses between files.
+    # Split a burst whenever:
+    #   (a) time gap > 30s, OR
+    #   (b) a DIFFERENT Loan/Contract/Sr.No. appears, OR
+    #   (c) a DIFFERENT Vehicle Reg No. appears!
+    # That way two back-to-back files photographed within 30s NEVER merge into one PDF.
     ts_items = sorted([it for it in items if it["_capture_dt"] is not None], key=lambda x: x["_capture_dt"])
     burst_id_by_img = {}
     if len(ts_items) >= 4:
         b_idx = 0
         prev_dt = None
+        curr_loan = ""
+        curr_reg = ""
         for it in ts_items:
             dt = it["_capture_dt"]
-            if prev_dt is None or (dt - prev_dt).total_seconds() > 30:
+            loan = it.get("detected_loan", "")
+            reg = it.get("detected_reg", "")
+
+            gap_split = prev_dt is None or (dt - prev_dt).total_seconds() > 30
+            loan_conflict = bool(loan and curr_loan and not _ids_similar(loan, curr_loan))
+            reg_conflict = bool(reg and curr_reg and not _ids_similar(reg, curr_reg))
+
+            if gap_split or loan_conflict or reg_conflict:
                 b_idx += 1
+                curr_loan = loan
+                curr_reg = reg
+            else:
+                if loan and not curr_loan:
+                    curr_loan = loan
+                if reg and not curr_reg:
+                    curr_reg = reg
+
             burst_id_by_img[it["image_id"]] = b_idx
             prev_dt = dt
         # Only activate burst mode if it actually forms multi-page bursts (not 1 image per burst)
@@ -354,17 +399,20 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
         for it in ts_items:
             bid = burst_id_by_img[it["image_id"]]
             if bid not in burst_meta:
-                burst_meta[bid] = {"refs": [], "regs": [], "start_dt": it["_capture_dt"], "end_dt": it["_capture_dt"], "count": 0}
+                burst_meta[bid] = {"loans": [], "refs": [], "regs": [], "start_dt": it["_capture_dt"], "end_dt": it["_capture_dt"], "count": 0}
             bm = burst_meta[bid]
             bm["end_dt"] = it["_capture_dt"]
             bm["count"] += 1
+            if it.get("detected_loan"):
+                bm["loans"].append(it["detected_loan"])
             if it["detected_ref"]:
                 bm["refs"].append(it["detected_ref"])
             if it["detected_reg"]:
                 bm["regs"].append(it["detected_reg"])
         for bid, bm in burst_meta.items():
-            # Pick most frequent ref inside this burst as the PDF name
-            best_ref = max(set(bm["refs"]), key=bm["refs"].count) if bm["refs"] else ""
+            # Prefer Loan/Contract/Sr.No. over Vehicle Reg No. for the PDF filename
+            best_loan = max(set(bm["loans"]), key=bm["loans"].count) if bm["loans"] else ""
+            best_ref = best_loan or (max(set(bm["refs"]), key=bm["refs"].count) if bm["refs"] else "")
             best_reg = max(set(bm["regs"]), key=bm["regs"].count) if bm["regs"] else ""
             t_range = f"{bm['start_dt'].strftime('%H:%M:%S')}–{bm['end_dt'].strftime('%H:%M:%S')}"
             if best_ref:

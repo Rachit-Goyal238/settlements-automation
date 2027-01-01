@@ -371,7 +371,12 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
             reg = it.get("detected_reg", "")
 
             gap_split = prev_dt is None or (dt - prev_dt).total_seconds() > 30
-            loan_conflict = bool(loan and curr_loan and not _ids_similar(loan, curr_loan))
+            same_reg = bool(reg and curr_reg and _ids_similar(reg, curr_reg))
+            both_numeric = bool(loan and curr_loan and loan.isdigit() and curr_loan.isdigit())
+            both_alpha = bool(loan and curr_loan and not loan.isdigit() and not curr_loan.isdigit())
+            # Never split when both pages share the same Vehicle Reg No., or when comparing a numeric Sr. No.
+            # against an alphanumeric Loan Contract No. (e.g. '06202500890' vs 'TCFTW05360000125908')!
+            loan_conflict = bool(not same_reg and (both_numeric or both_alpha) and not _ids_similar(loan, curr_loan))
             reg_conflict = bool(reg and curr_reg and not _ids_similar(reg, curr_reg))
 
             if gap_split or loan_conflict or reg_conflict:
@@ -379,7 +384,8 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
                 curr_loan = loan
                 curr_reg = reg
             else:
-                if loan and not curr_loan:
+                # Prefer keeping an alphanumeric Loan Contract No. over a pure numeric Sr. No.
+                if loan and (not curr_loan or (curr_loan.isdigit() and not loan.isdigit())):
                     curr_loan = loan
                 if reg and not curr_reg:
                     curr_reg = reg
@@ -410,8 +416,13 @@ def analyze_and_group_images(session_dir: Path, saved_files: list[dict], run_ocr
             if it["detected_reg"]:
                 bm["regs"].append(it["detected_reg"])
         for bid, bm in burst_meta.items():
-            # Prefer Loan/Contract/Sr.No. over Vehicle Reg No. for the PDF filename
-            best_loan = max(set(bm["loans"]), key=bm["loans"].count) if bm["loans"] else ""
+            # Prefer alphanumeric Loan/Contract ID over pure numeric Sr. No. for the PDF filename
+            alpha_loans = [l for l in bm["loans"] if not l.isdigit()]
+            num_loans = [l for l in bm["loans"] if l.isdigit()]
+            best_loan = (
+                max(set(alpha_loans), key=alpha_loans.count) if alpha_loans
+                else (max(set(num_loans), key=num_loans.count) if num_loans else "")
+            )
             best_ref = best_loan or (max(set(bm["refs"]), key=bm["refs"].count) if bm["refs"] else "")
             best_reg = max(set(bm["regs"]), key=bm["regs"].count) if bm["regs"] else ""
             t_range = f"{bm['start_dt'].strftime('%H:%M:%S')}–{bm['end_dt'].strftime('%H:%M:%S')}"
